@@ -1,0 +1,6 @@
+pymupdf
+pdfplumber
+langdetect
+deep-translator
+pdf2image
+pytesseract
