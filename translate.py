@@ -1,8 +1,10 @@
-"""Extract text from a PDF (with OCR for scanned pages) and translate it to English.
+
+"""Extract text from PDFs (with OCR for scanned pages) and translate it to English.
 
 Usage:
-    python translate.py data/input/plan.pdf
-    python translate.py data/input/plan.pdf --translator google --ocr-lang pol+eng
+    python translate.py data/input/plan.pdf      # one file
+    python translate.py data/input               # every PDF in a folder
+    python translate.py data/input --translator google --ocr-lang pol+eng
 
 Requires Tesseract and Poppler to be installed for OCR.
 """
@@ -32,9 +34,7 @@ GOOGLE_PAUSE = 1.5     # seconds between requests, to avoid rate limits
 GOOGLE_CODES = {"zh-cn": "zh-CN", "zh-tw": "zh-TW"}
 ARGOS_CODES = {"zh-cn": "zh", "zh-tw": "zt"}
 
-
-# Text extraction
-
+# Text extraction ------------------------------------------------------
 def is_thin(text):
     """True if a page has so little text that it is probably a scan."""
     return len(text.strip()) < MIN_CHARS_PER_PAGE
@@ -53,8 +53,9 @@ def ocr_page(pdf_path, page_number, lang):
         print(f"OCR language '{lang}' failed ({error}); using English")
         return pytesseract.image_to_string(image, lang="eng")
 
+
 def clean_pages(pages):
-    """Drop blank lines and running headers, and label each page for better readability"""
+    """Drop blank lines and running headers, and label each page for better readability."""
     split = [[line.strip() for line in page.splitlines() if line.strip()]
              for page in pages]
 
@@ -69,7 +70,7 @@ def clean_pages(pages):
         if top and re.fullmatch(r"\d{1,3}|[ivxl]+", top[0]):
             top = top[1:]  # printed page number
         cleaned.append(f"--- Page {number} ---\n" + "\n".join(top + lines[5:]))
-    return "\n\n".join(cleaned)   
+    return "\n\n".join(cleaned)
 
 
 def extract_text(pdf_path, ocr_lang):
@@ -88,9 +89,7 @@ def extract_text(pdf_path, ocr_lang):
     print()
     return clean_pages(pages)
 
-
-# Language detection
-
+# Language detection ------------------------------------------------------
 def detect_language(text):
     """Vote across samples spread through the document, not just the first page."""
     text = text.strip()
@@ -106,9 +105,7 @@ def detect_language(text):
             pass
     return votes.most_common(1)[0][0] if votes else "unknown"
 
-
-# Translation
-
+# Translation ------------------------------------------------------
 def chunk_text(text, max_len):
     """Split on line breaks into chunks of at most max_len characters."""
     chunks, current = [], ""
@@ -130,6 +127,7 @@ def chunk_text(text, max_len):
 
 
 def make_google_translator(source):
+    """Return a function that translates text to English with Google (online)."""
     from deep_translator import GoogleTranslator
 
     code = GOOGLE_CODES.get(source, source)
@@ -208,12 +206,45 @@ def translate_document(text, source, translator, cache_file):
     print()
     return "\n".join(results) if len(results) == len(chunks) else None
 
+# Processing files ------------------------------------------------------
+def find_pdfs(path):
+    """Return the PDF itself, or every PDF in the folder."""
+    if path.is_file():
+        return [path]
+    if path.is_dir():
+        return sorted(p for p in path.iterdir() if p.suffix.lower() == ".pdf")
+    raise SystemExit(f"Not found: {path}")
 
-# Command line
 
+def output_path(pdf_path, output_dir):
+    """Where the English text for this PDF is saved."""
+    return output_dir / f"{pdf_path.stem}_extracted.txt"
+
+
+def process_pdf(pdf_path, args):
+    """Extract, translate and save one PDF."""
+    text = extract_text(pdf_path, args.ocr_lang)
+    if not text.strip():
+        raise RuntimeError("No text found.")
+
+    language = detect_language(text)
+    print(f"Detected language: {language}")
+
+    if language not in ("en", "unknown"):
+        cache_file = args.output / f"{pdf_path.stem}_{language}_{args.translator}_cache.json"
+        text = translate_document(text, language, args.translator, cache_file)
+        if text is None:
+            raise RuntimeError("Translation incomplete. Run again to resume.")
+
+    out_file = output_path(pdf_path, args.output)
+    out_file.write_text(text, encoding="utf-8")
+    print(f"Saved to {out_file}")
+
+
+# Command line ------------------------------------------------------
 def parse_args():
-    parser = argparse.ArgumentParser(description="Extract and translate a PDF.")
-    parser.add_argument("pdf", type=Path, help="PDF to process")
+    parser = argparse.ArgumentParser(description="Extract and translate PDFs.")
+    parser.add_argument("input", type=Path, help="a PDF or a folder of PDFs")
     parser.add_argument("--translator", choices=["argos", "google"], default="argos",
                         help="argos runs offline; google sends the text online")
     parser.add_argument("--ocr-lang", default="rus+eng", help="Tesseract language(s)")
@@ -224,26 +255,26 @@ def parse_args():
 
 def main():
     args = parse_args()
-    if not args.pdf.is_file():
-        raise SystemExit(f"File not found: {args.pdf}")
+    pdfs = find_pdfs(args.input)
+    if not pdfs:
+        raise SystemExit("No PDFs found.")
     args.output.mkdir(parents=True, exist_ok=True)
 
-    text = extract_text(args.pdf, args.ocr_lang)
-    if not text.strip():
-        raise SystemExit("No text found.")
+    failed = []
+    for number, pdf_path in enumerate(pdfs, start=1):
+        print(f"\n[{number}/{len(pdfs)}] {pdf_path.name}")
+        if output_path(pdf_path, args.output).exists():
+            print("Already done, skipping")
+            continue
+        try:
+            process_pdf(pdf_path, args)
+        except (Exception, SystemExit) as error:  # keep going if one file fails
+            print(f"Failed: {error}")
+            failed.append(f"{pdf_path.name}: {error}")
 
-    language = detect_language(text)
-    print(f"Detected language: {language}")
-
-    if language not in ("en", "unknown"):
-        cache_file = args.output / f"{args.pdf.stem}_{language}_{args.translator}_cache.json"
-        text = translate_document(text, language, args.translator, cache_file)
-        if text is None:
-            raise SystemExit("Translation incomplete. Run again to resume.")
-
-    out_file = args.output / f"{args.pdf.stem}_extracted_eng.txt"
-    out_file.write_text(text, encoding="utf-8")
-    print(f"Saved to {out_file}")
+    print(f"\nFinished. {len(failed)} of {len(pdfs)} failed.")
+    for line in failed:
+        print(f"  {line}")
 
 
 if __name__ == "__main__":
