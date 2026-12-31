@@ -43,7 +43,7 @@ python translate.py data/input
 ## Outputs
 | File | Contents |
 | --- | --- |
-| `<name>_extracted_eng.txt` | English text, labeled by page |
+| `<name>_extracted.txt` | English text, labeled by page |
 | `<name>_<language>_<translator>_cache.json` | Saved translation progress |
 
 PDFs that already have an output file are skipped.
